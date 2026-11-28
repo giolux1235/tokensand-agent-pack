@@ -1,6 +1,7 @@
 """Offline consumer installation and an actual Vitest 4.1 reporter against the existing local receipt contract."""
 from http.server import ThreadingHTTPServer
 from importlib.util import module_from_spec, spec_from_file_location
+import gzip
 import json
 import os
 from pathlib import Path
@@ -56,7 +57,11 @@ class PrivateVitestCheck(unittest.TestCase):
         self.env.update(CI="1", HOME=str(self.base), NO_COLOR="1", npm_config_offline="true")
         self.package = self.base / ARCHIVE_NAME
         self.cmd(sys.executable, ROOT / "packages/vitest-checks/build.py", self.base)
-        self.assertEqual(self.package.read_bytes(), (ROOT / "packages" / self.package.name).read_bytes())
+        artifact = ROOT / "packages" / self.package.name
+        # Node versions can encode identical tar bytes with different gzip streams.
+        # Verify every tar byte, then install the exact candidate archive on each host.
+        self.assertEqual(gzip.decompress(self.package.read_bytes()), gzip.decompress(artifact.read_bytes()))
+        shutil.copyfile(artifact, self.package)
         (self.app / "package.json").write_text(json.dumps({"name":"orders","private":True,"type":"module",
             "scripts":{"test":"node node_modules/vitest/vitest.mjs run orders.test.ts --no-cache"}}))
         self.cmd("git", "init", "-q")
