@@ -15,25 +15,24 @@ OLD_WHEEL = ROOT / "packages/tokensand_pytest_checks-0.1.3-py3-none-any.whl"
 spec = spec_from_file_location("concurrent_fixture", ROOT / "tests/pytest-concurrency.test.py")
 fixture = module_from_spec(spec)
 spec.loader.exec_module(fixture)
-Base = fixture.ConcurrentConsumer
 
 
 class MixedConsumers(unittest.TestCase):
-    setUp = Base.setUp
-    process = Base.process
-    cli = Base.cli
-    finish = Base.finish
-    native = Base.native
-    rows = Base.rows
-    received = Base.received
-    wait_for_entry = Base.wait_for_entry
+    setUp = fixture.ConcurrentConsumer.setUp
+    process = fixture.ConcurrentConsumer.process
+    cli = fixture.ConcurrentConsumer.cli
+    finish = fixture.ConcurrentConsumer.finish
+    native = fixture.ConcurrentConsumer.native
+    rows = fixture.ConcurrentConsumer.rows
+    received = fixture.ConcurrentConsumer.received
+    wait_for_entry = fixture.ConcurrentConsumer.wait_for_entry
 
     @classmethod
     def setUpClass(cls):
-        Base.setUpClass.__func__(cls)
+        fixture.ConcurrentConsumer.setUpClass.__func__(cls)
         cls.deadline = time.monotonic() + 65
 
-    remaining = classmethod(Base.remaining.__func__)
+    remaining = classmethod(fixture.ConcurrentConsumer.remaining.__func__)
 
     def standalone(self, *args):
         return self.process([str(STANDALONE), *args], self.online)
