@@ -1,5 +1,6 @@
 """Transport for the public tokensand.com/agent-pack/tokensand_repo_checks.py contract."""
 from http.client import HTTPException
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -86,6 +87,39 @@ def _results_url(binding):
     return f"https://tokensand.com/dashboard/agents?mode=developer&setup=repo&observeProjectId={project}#repository-checks"
 
 
+@contextmanager
+def _delivery_gate(db, *, timeout=0):
+    # Keep HTTP serialization separate from the receipt queue's writer lock.
+    # SQLite releases this process lock on exit/crash, including on Windows.
+    path = Path(db.execute("PRAGMA database_list").fetchone()[2]).with_name("repository-delivery.db")
+    if path.is_symlink():
+        raise ValueError("Use the checkout’s own delivery lock.")
+    if not path.exists():
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600), "wb"):
+            pass
+    gate = sqlite3.connect(path, timeout=timeout)
+    try:
+        try:
+            gate.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            # Python 3.10 has neither sqlite_errorcode nor the named constants.
+            code = getattr(exc, "sqlite_errorcode", None)
+            busy = (code & 255) in (5, 6) if code is not None else str(exc) in (
+                "database is locked", "database table is locked")
+            if not busy:
+                raise
+            yield False
+        else:
+            yield True
+    finally:
+        # Never unlink: another process may already be waiting on this inode.
+        gate.close()
+
+
+def _binding(db):
+    return db.execute("SELECT endpoint,project,epoch,offline FROM connection").fetchone()
+
+
 def results_url():
     db = _database(readonly=True)
     if db is None:
@@ -151,21 +185,35 @@ def connect(project, offline=False, *, select=None):
     epoch = _uuid(reply["connectionId"])
     db = _database(create=True)
     try:
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            old = db.execute("SELECT endpoint, project, epoch FROM connection").fetchone()
-            if select is not None and old:
-                if old != (endpoint, project, epoch):
-                    raise ValueError("Disconnect the existing checkout before selecting a different app or connection.")
-                offline = offline or bool(db.execute("SELECT offline FROM connection").fetchone()[0])
-            if old != (endpoint, project, epoch) or not offline:
-                db.execute("DELETE FROM pending")
-            db.execute("INSERT OR REPLACE INTO connection VALUES(1,?,?,?,?)", (endpoint, project, epoch, int(offline)))
-            if select is not None:
-                select(db, (endpoint, project, epoch))
+        with _delivery_gate(db, timeout=5) as acquired:
+            if not acquired:
+                return "delivery in progress; retry connect"
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                old = db.execute("SELECT endpoint, project, epoch FROM connection").fetchone()
+                if select is not None and old:
+                    if old != (endpoint, project, epoch):
+                        raise ValueError("Disconnect the existing checkout before selecting a different app or connection.")
+                    offline = offline or bool(db.execute("SELECT offline FROM connection").fetchone()[0])
+                if old != (endpoint, project, epoch) or not offline:
+                    db.execute("DELETE FROM pending")
+                db.execute("INSERT OR REPLACE INTO connection VALUES(1,?,?,?,?)", (endpoint, project, epoch, int(offline)))
+                if select is not None:
+                    select(db, (endpoint, project, epoch))
     finally:
         db.close()
     return "connected"
+
+
+def _remove_pending(db, binding, row):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if _binding(db) != binding:
+            return False
+        if binding[3]:
+            removed = db.execute("DELETE FROM pending WHERE run=? AND completed=? AND passed=? AND failed=?", row)
+            return removed.rowcount == 1
+        return True
 
 
 def _deliver(db, binding, row):
@@ -181,14 +229,17 @@ def _deliver(db, binding, row):
                              "runId": run, "completedAtMs": completed, "passed": passed, "failed": failed})
     if reply.get("stored") is not True or reply.get("runId") != run or reply.get("projectId") != project:
         raise ValueError("Unconfirmed check delivery.")
-    db.execute("DELETE FROM pending WHERE run=?", (run,))
-    return "delivered"
+    return "delivered" if _remove_pending(db, binding, row) else "disconnected"
 
 
 def _send_pending(db, binding, rows, requested_run):
     confirmed = False
     try:
         for row in rows:
+            # Updated connect/disconnect share the delivery gate. Also detect
+            # an older client changing the binding between queued sends.
+            if _binding(db) != binding:
+                return "disconnected", confirmed
             outcome = _deliver(db, binding, row)
             if outcome != "delivered":
                 return outcome, confirmed
@@ -200,8 +251,8 @@ def _send_pending(db, binding, rows, requested_run):
         if exc.code in (401, 403, 404):
             return "check app connection", confirmed
         if exc.code in (400, 409, 410):
-            db.execute("DELETE FROM pending WHERE run=?", (row[0],))
-            return "receipt rejected", confirmed
+            removed = _remove_pending(db, binding, row)
+            return ("receipt rejected" if removed else "disconnected"), confirmed
         return ("queued" if binding[3] else "delivery unavailable"), confirmed
     except (OSError, HTTPException, ValueError, KeyError):
         return ("queued" if binding[3] else "delivery unavailable"), confirmed
@@ -210,24 +261,41 @@ def _send_pending(db, binding, rows, requested_run):
     return ("delivered" if rows else "nothing pending"), confirmed
 
 
+def _enqueue(db, fresh):
+    prior = db.execute("SELECT passed,failed FROM pending WHERE run=?", (fresh[0],)).fetchone()
+    if prior and prior != fresh[2:]:
+        return "conflicting result"
+    if not prior and db.execute("SELECT count(*) FROM pending").fetchone()[0] >= MAX_PENDING:
+        return "queue full"
+    db.execute("INSERT OR IGNORE INTO pending VALUES(?,?,?,?)", fresh)
+    return "queued"
+
+
 def _work(action, scores=None, run_id=None, *, checkout=None, grant=None, on_delivered=None):
     db = _database(checkout=checkout)
     if db is None:
         return "disconnected"
     try:
+        if action == "disconnect":
+            with _delivery_gate(db, timeout=5) as acquired:
+                if not acquired:
+                    return "delivery in progress; retry disconnect"
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("DELETE FROM pending")
+                    db.execute("DELETE FROM connection")
+            return "disconnected"
+        fresh = None
+        full = False
         with db:
-            # Serialize local connect/disconnect with sends, including concurrent test processes.
+            # Persist new results before contending with a sender. Never hold
+            # the queue writer lock across HTTP or while waiting for the gate.
             db.execute("BEGIN IMMEDIATE")
-            binding = db.execute("SELECT endpoint,project,epoch,offline FROM connection").fetchone()
-            if action == "disconnect":
-                db.execute("DELETE FROM pending")
-                db.execute("DELETE FROM connection")
-                return "disconnected"
+            binding = _binding(db)
             if not binding or (grant is not None and not grant(db, binding)):
                 return "disconnected"
             now = time.time_ns() // 1000000
             db.execute("DELETE FROM pending WHERE completed<=?", (now - WEEK * 1000,))
-            fresh = None
             if action == "report":
                 if not scores or len(scores) > 10000 or any(type(score) is not bool for score in scores.values()):
                     return "unscored"
@@ -235,24 +303,38 @@ def _work(action, scores=None, run_id=None, *, checkout=None, grant=None, on_del
                 passed = sum(scores.values())
                 fresh = (run, now, passed, len(scores) - passed)
                 if binding[3]:
-                    prior = db.execute("SELECT passed,failed FROM pending WHERE run=?", (run,)).fetchone()
-                    if prior and prior != fresh[2:]:
-                        return "conflicting result"
-                    if not prior and db.execute("SELECT count(*) FROM pending").fetchone()[0] >= MAX_PENDING:
-                        oldest = db.execute("SELECT run,completed,passed,failed FROM pending ORDER BY completed LIMIT 1").fetchone()
-                        try:
-                            if _deliver(db, binding, oldest) != "delivered":
-                                return "queue full"
-                        except CertificateTrustError:
-                            return "queue full; " + TLS_ERROR
-                        except (OSError, HTTPException, ValueError):
-                            return "queue full"
-                    db.execute("INSERT OR IGNORE INTO pending VALUES(?,?,?,?)", fresh)
+                    queued = _enqueue(db, fresh)
+                    if queued == "conflicting result":
+                        return queued
+                    full = queued == "queue full"
+        with _delivery_gate(db) as acquired:
+            if not acquired:
+                if full:
+                    return "queue full"
+                return "queued" if binding[3] else (
+                    "delivery in progress; run not saved" if fresh else "delivery in progress")
+            if _binding(db) != binding or (grant is not None and not grant(db, binding)):
+                return "disconnected"
+            if full:
+                # Free one slot, then recheck: another producer can take the
+                # space while this request is in flight. Never evict a result.
+                oldest = db.execute("SELECT run,completed,passed,failed FROM pending ORDER BY completed LIMIT 1").fetchone()
+                try:
+                    if oldest and _deliver(db, binding, oldest) != "delivered":
+                        return "queue full"
+                except CertificateTrustError:
+                    return "queue full; " + TLS_ERROR
+                except (OSError, HTTPException, ValueError):
+                    return "queue full"
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if _binding(db) != binding or (grant is not None and not grant(db, binding)):
+                        return "disconnected"
+                    queued = _enqueue(db, fresh)
+                    if queued != "queued":
+                        return queued
             if binding[3]:
-                # Queue before the first network request so process death cannot lose a retry.
-                db.commit()
-                db.execute("BEGIN IMMEDIATE")
-                if db.execute("SELECT endpoint,project,epoch,offline FROM connection").fetchone() != binding:
+                if _binding(db) != binding:
                     return "disconnected"
                 rows = db.execute("SELECT run,completed,passed,failed FROM pending ORDER BY completed LIMIT 8").fetchall()
             else:

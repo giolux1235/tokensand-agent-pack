@@ -14,7 +14,7 @@ import unittest
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-WHEEL = ROOT / "packages/tokensand_pytest_checks-0.1.3-py3-none-any.whl"
+WHEEL = ROOT / "packages/tokensand_pytest_checks-0.1.4.dev1-py3-none-any.whl"
 CAPTURE = ROOT / "plugins/tokensand-agent-pack/skills/tokensand-agent-pack/scripts/capture_pytest.py"
 PROJECT, EPOCH = str(uuid.uuid4()), str(uuid.uuid4())
 ENDPOINT = "/api/observability/v1/repository-checks"
@@ -179,23 +179,24 @@ sys.exit(__main__.main(sys.argv[2:]))
             db.execute("UPDATE connection SET endpoint=?", (hosted,))
             db.execute("INSERT INTO pending VALUES (?,?,1,0)", (str(uuid.uuid4()), int(time.time()*1000)))
         other = str(uuid.uuid4())
-        # Switch the active binding immediately after sync commits, before printing.
+        # Switch the active binding after delivery releases its gate, before printing.
         script = """
 import sqlite3, sys
+from contextlib import contextmanager
 from tokensand_pytest import reporter, __main__
 path, other = sys.argv[1:]
-original = reporter._database
-class Reconnect(sqlite3.Connection):
-    def __exit__(self, *args):
-        result = super().__exit__(*args)
-        with sqlite3.connect(path) as changed:
-            changed.execute("UPDATE connection SET project=?",(other,))
-        return result
-reporter._database = lambda **_: sqlite3.connect(path, factory=Reconnect)
+original = reporter._delivery_gate
+@contextmanager
+def reconnect(db, **kwargs):
+    with original(db, **kwargs) as acquired:
+        yield acquired
+    with sqlite3.connect(path) as changed:
+        changed.execute("UPDATE connection SET project=?",(other,))
+reporter._delivery_gate = reconnect
 reporter._call = lambda url, row: {"stored":True, "runId":row["runId"], "projectId":row["projectId"]}
 sys.stdout.isatty = lambda: True
 assert __main__.main(["sync"]) == 0
-reporter._database = original
+reporter._delivery_gate = original
 assert __main__.main(["results"]) == 0
 """
         env = {**self.env, "TOKENS_OBSERVE_INGEST_URL":hosted.replace("repository-checks","events")}
@@ -351,6 +352,28 @@ print("command boundaries passed")
         self.assertEqual(len(self.server.attempts), 2)
         self.assertEqual(self.server.attempts[0], self.server.attempts[1])
         self.assertEqual(len(self.server.receipts), 1)
+
+    def test_full_queue_explains_unsaved_counts_and_recovery_without_changing_test_exit(self):
+        self.connect("--queue-offline")
+        now = int(time.time() * 1000)
+        backlog = [(str(uuid.uuid4()), now - 1000 + i, 1, 0) for i in range(256)]
+        with sqlite3.connect(self.db) as db:
+            db.executemany("INSERT INTO pending VALUES (?,?,?,?)", backlog)
+        for source, exitcode in [(BROKEN, 1), (FIXED, 0)]:
+            with self.subTest(exitcode=exitcode):
+                self.target.write_text(source)
+                self.server.bad_http_once = True
+                output = self.run_tests(code=exitcode)
+                self.assertIn("queue full", output)
+                self.assertIn("This run’s counts were NOT saved.", output)
+                self.assertIn("Reconnect to the network", output)
+                self.assertIn("python -m tokensand_pytest sync", output)
+                self.assertIn("'delivered' or 'nothing pending'", output)
+                self.assertIn("rerun the complete enrolled file", output)
+                self.assertNotIn("Private checks:", output)
+                with sqlite3.connect(self.db) as db:
+                    self.assertEqual(db.execute("SELECT * FROM pending ORDER BY completed").fetchall(), backlog)
+        self.assertEqual(set(self.server.receipts), {backlog[0][0]})
 
     def test_midrun_disconnect_and_new_checkout_cannot_send(self):
         self.connect()

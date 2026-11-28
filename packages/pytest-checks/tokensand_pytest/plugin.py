@@ -145,5 +145,10 @@ class ConnectedFile:
         if terminal:
             terminal.write_line(f"Tokens& private check {run_id}: {status} ({sum(scores.values())} passed, "
                                 f"{len(scores) - sum(scores.values())} failed).")
+            if status.startswith("queue full"):
+                terminal.write_line("This run’s counts were NOT saved. Reconnect to the network, then in this "
+                                    "checkout’s Python test environment run:")
+                terminal.write_line("  python -m tokensand_pytest sync")
+                terminal.write_line("Repeat until it reports 'delivered' or 'nothing pending', then rerun the complete enrolled file.")
             if links:
                 terminal.write_line("Private checks: " + links[0])

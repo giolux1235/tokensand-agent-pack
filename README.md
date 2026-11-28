@@ -206,6 +206,8 @@ Run pytest as usual. A focused case stays local. For private counts, run the com
 
 For offline delivery, add `--queue-offline` when connecting. The next connected check or `python -m tokensand_pytest sync` retries counts for up to seven days. Run `python -m tokensand_pytest disconnect` to stop reporting from this checkout and discard its pending counts. A new checkout needs its own connection.
 
+The queue holds up to 256 runs. If a check reports `queue full`, that run’s counts were not saved: restore connectivity, sync until drained, then rerun the complete enrolled file.
+
 ### Run a local check without installing a package
 
 Save the checker for your language in your repository. Run it with your own trusted workflow file.
