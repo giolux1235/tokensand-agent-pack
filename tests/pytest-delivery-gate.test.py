@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 
-WHEEL = Path(__file__).resolve().parents[1] / "packages/tokensand_pytest_checks-0.1.4.dev1-py3-none-any.whl"
+WHEEL = Path(__file__).resolve().parents[1] / "packages/tokensand_pytest_checks-0.1.4-py3-none-any.whl"
 sys.path.insert(0, str(WHEEL))
 from tokensand_pytest import reporter
 

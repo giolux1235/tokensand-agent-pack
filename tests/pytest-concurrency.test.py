@@ -16,7 +16,7 @@ import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WHEEL = ROOT / "packages/tokensand_pytest_checks-0.1.4.dev1-py3-none-any.whl"
+WHEEL = ROOT / "packages/tokensand_pytest_checks-0.1.4-py3-none-any.whl"
 PROJECT, EPOCH = str(uuid.uuid4()), str(uuid.uuid4())
 ENDPOINT = "/v1/repository-checks"
 TEST_FILE = "test_workflow.py"

@@ -17,7 +17,7 @@ import unittest
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-ARCHIVE_NAME = "tokensand-vitest-checks-0.1.1-dev.1.tgz"
+ARCHIVE_NAME = "tokensand-vitest-checks-0.1.1.tgz"
 MODULES = Path(os.environ.get("VITEST_TEST_MODULES", ROOT / "node_modules")).resolve()
 spec = spec_from_file_location("repository_fixture", ROOT / "tests/pytest-repository.test.py")
 shared = module_from_spec(spec)

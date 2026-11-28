@@ -71,7 +71,29 @@ def _database(create=False, checkout=None, *, readonly=False):
             CREATE TABLE IF NOT EXISTS pending (run TEXT PRIMARY KEY, completed INTEGER NOT NULL,
                 passed INTEGER NOT NULL, failed INTEGER NOT NULL);
         """)
+    # A separate table keeps the original five-column connection contract usable
+    # by older clients. Its trigger also observes their explicit disconnects.
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS delivery_consent (id INTEGER PRIMARY KEY CHECK (id=1),
+            token TEXT NOT NULL, endpoint TEXT NOT NULL, project TEXT NOT NULL,
+            epoch TEXT NOT NULL, offline INTEGER NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS erase_delivery_consent AFTER DELETE ON connection
+            BEGIN DELETE FROM delivery_consent; END;
+        CREATE TRIGGER IF NOT EXISTS change_delivery_consent AFTER INSERT ON connection
+            BEGIN DELETE FROM delivery_consent WHERE endpoint!=NEW.endpoint OR project!=NEW.project
+                OR epoch!=NEW.epoch OR offline!=NEW.offline; END;
+        CREATE TRIGGER IF NOT EXISTS update_delivery_consent AFTER UPDATE OF endpoint,project,epoch,offline ON connection
+            BEGIN DELETE FROM delivery_consent WHERE endpoint!=NEW.endpoint OR project!=NEW.project
+                OR epoch!=NEW.epoch OR offline!=NEW.offline; END;
+    """)
+    with db:
+        _consent(db)
     return db
+
+
+def _consent(db):
+    db.execute("INSERT OR IGNORE INTO delivery_consent SELECT 1,?,endpoint,project,epoch,offline FROM connection WHERE id=1",
+               (str(uuid.uuid4()),))
 
 
 def _results_url(binding):
@@ -117,7 +139,10 @@ def _delivery_gate(db, *, timeout=0):
 
 
 def _binding(db):
-    return db.execute("SELECT endpoint,project,epoch,offline FROM connection").fetchone()
+    return db.execute("""SELECT c.endpoint,c.project,c.epoch,c.offline,g.token
+        FROM connection c JOIN delivery_consent g
+        ON c.id=g.id AND c.endpoint=g.endpoint AND c.project=g.project
+        AND c.epoch=g.epoch AND c.offline=g.offline""").fetchone()
 
 
 def results_url():
@@ -176,7 +201,7 @@ def _call(url, payload=None):
         return decoded
 
 
-def connect(project, offline=False, *, select=None):
+def connect(project, offline=None, *, select=None):
     project = _uuid(project)
     endpoint = _endpoint()
     reply = _call(endpoint + "/connection/" + project)
@@ -190,14 +215,19 @@ def connect(project, offline=False, *, select=None):
                 return "delivery in progress; retry connect"
             with db:
                 db.execute("BEGIN IMMEDIATE")
-                old = db.execute("SELECT endpoint, project, epoch FROM connection").fetchone()
+                old = db.execute("SELECT endpoint, project, epoch, offline FROM connection").fetchone()
+                same_connection = old is not None and old[:3] == (endpoint, project, epoch)
                 if select is not None and old:
-                    if old != (endpoint, project, epoch):
+                    if not same_connection:
                         raise ValueError("Disconnect the existing checkout before selecting a different app or connection.")
-                    offline = offline or bool(db.execute("SELECT offline FROM connection").fetchone()[0])
-                if old != (endpoint, project, epoch) or not offline:
+                    offline = offline or bool(old[3])
+                if offline is None:
+                    offline = bool(old[3]) if same_connection else False
+                if not same_connection or not offline:
                     db.execute("DELETE FROM pending")
+                    db.execute("DELETE FROM delivery_consent")
                 db.execute("INSERT OR REPLACE INTO connection VALUES(1,?,?,?,?)", (endpoint, project, epoch, int(offline)))
+                _consent(db)
                 if select is not None:
                     select(db, (endpoint, project, epoch))
     finally:
@@ -217,7 +247,7 @@ def _remove_pending(db, binding, row):
 
 
 def _deliver(db, binding, row):
-    endpoint, project, epoch, _ = binding
+    endpoint, project, epoch = binding[:3]
     if _endpoint() != endpoint:
         return "wrong endpoint"
     run, completed, passed, failed = row

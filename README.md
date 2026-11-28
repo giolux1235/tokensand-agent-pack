@@ -198,7 +198,7 @@ XML can report a non-strict unexpected pass as an ordinary pass. Use the native 
 Open **Repository checks** in your [private app](https://tokensand.com/dashboard/agents?mode=developer&setup=repo) and enable it. In the Python environment that already runs your workflow tests, use the app’s `TOKENS_OBSERVE_INGEST_URL` and `TOKENS_OBSERVE_API_KEY`. Run these commands once from your trusted checkout, replacing `APP_ID` and the file path.
 
 ```sh
-python -m pip install https://github.com/giolux1235/tokensand-agent-pack/releases/download/pytest-checks-0.1.3/tokensand_pytest_checks-0.1.3-py3-none-any.whl
+python -m pip install https://github.com/giolux1235/tokensand-agent-pack/releases/download/pytest-checks-0.1.4/tokensand_pytest_checks-0.1.4-py3-none-any.whl
 python -m tokensand_pytest connect APP_ID tests/test_workflow.py
 ```
 
@@ -207,6 +207,10 @@ Run pytest as usual. A focused case stays local. For private counts, run the com
 For offline delivery, add `--queue-offline` when connecting. The next connected check or `python -m tokensand_pytest sync` retries counts for up to seven days. Run `python -m tokensand_pytest disconnect` to stop reporting from this checkout and discard its pending counts. A new checkout needs its own connection.
 
 The queue holds up to 256 runs. If a check reports `queue full`, that run’s counts were not saved: restore connectivity, sync until drained, then rerun the complete enrolled file.
+
+Upgrade every sender in a shared checkout to pytest 0.1.4 and [standalone v2](https://github.com/giolux1235/tokensand-agent-pack/releases/download/v0.1.79/tokensand_repo_checks-v2.py) before overlapping runs with explicit sync. These versions keep completed counts durable while another sender awaits an acknowledgment. Existing pending IDs and completion times survive a sequential upgrade. Older running clients still use the old queue lock; stop them before upgrading. Repeating connect for the same active app and file preserves existing queue consent. Disconnect erases pending counts and invalidates an ongoing native run, even if the same app is immediately reconnected.
+
+The standalone download retains `report_checks(scores, run_id=...)`, `connect`, `sync`, and `disconnect`. On a repeated standalone `connect APP_ID`, omitting the queue flag preserves the queue only for the identical active endpoint, app and server connection. A new connection defaults to no disk queue. Use `--queue-offline` to opt in or `--no-queue-offline` to discard pending counts and opt out. The unversioned download remains compatible; v2 is generated from the same transport as the native adapters. No prompts, responses, assertions or test names enter this queue.
 
 ### Run a local check without installing a package
 

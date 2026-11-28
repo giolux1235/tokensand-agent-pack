@@ -17,7 +17,7 @@ import uuid
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-WHEEL = Path(__file__).resolve().parents[1] / "packages/tokensand_pytest_checks-0.1.4.dev1-py3-none-any.whl"
+WHEEL = Path(__file__).resolve().parents[1] / "packages/tokensand_pytest_checks-0.1.4-py3-none-any.whl"
 sys.path.insert(0, str(WHEEL))
 from tokensand_pytest import __main__ as cli, reporter
 
@@ -139,6 +139,9 @@ class CertificateTrust(unittest.TestCase):
                     db.execute("INSERT INTO connection VALUES (1,?,?,?,?)",
                                ("https://tokensand.com/api/observability/v1/repository-checks",
                                 str(uuid.uuid4()), str(uuid.uuid4()), int(offline)))
+                    db.execute("CREATE TABLE delivery_consent(id PRIMARY KEY,token,endpoint,project,epoch,offline)")
+                    db.execute("INSERT INTO delivery_consent SELECT id,?,endpoint,project,epoch,offline FROM connection",
+                               (str(uuid.uuid4()),))
                 env = {"TOKENS_OBSERVE_INGEST_URL": "https://tokensand.com/api/observability/v1/events"}
                 with patch.dict(os.environ, env), patch.object(reporter, "_call", side_effect=wrong_host):
                     with patch.object(reporter, "_database", side_effect=lambda **_: sqlite3.connect(dbfile)):
