@@ -23,6 +23,8 @@ with tempfile.TemporaryDirectory() as temp:
         if canonical.count(old) != 1:
             raise RuntimeError("Review the repository transport before packaging Vitest")
         canonical = canonical.replace(old, new)
-    (stage / "repository_transport.py").write_text(canonical)
+    transport = stage / "repository_transport.py"
+    transport.write_text(canonical)
+    transport.chmod(0o644)  # Match the public package member regardless of the build process umask.
     shutil.copy2(source.parents[1] / "LICENSE", stage / "LICENSE")
     subprocess.run(["npm", "pack", "--ignore-scripts", "--pack-destination", str(out)], cwd=stage, check=True)

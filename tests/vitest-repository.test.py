@@ -4,6 +4,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -12,8 +13,10 @@ import tempfile
 import time
 from threading import Thread
 import unittest
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+ARCHIVE_NAME = "tokensand-vitest-checks-0.1.1-dev.1.tgz"
 MODULES = Path(os.environ.get("VITEST_TEST_MODULES", ROOT / "node_modules")).resolve()
 spec = spec_from_file_location("repository_fixture", ROOT / "tests/pytest-repository.test.py")
 shared = module_from_spec(spec)
@@ -51,7 +54,7 @@ class PrivateVitestCheck(unittest.TestCase):
         self.app.mkdir()
         self.env = {key: os.environ[key] for key in ["PATH", "LANG", "TMPDIR"] if key in os.environ}
         self.env.update(CI="1", HOME=str(self.base), NO_COLOR="1", npm_config_offline="true")
-        self.package = self.base / "tokensand-vitest-checks-0.1.0.tgz"
+        self.package = self.base / ARCHIVE_NAME
         self.cmd(sys.executable, ROOT / "packages/vitest-checks/build.py", self.base)
         self.assertEqual(self.package.read_bytes(), (ROOT / "packages" / self.package.name).read_bytes())
         (self.app / "package.json").write_text(json.dumps({"name":"orders","private":True,"type":"module",
@@ -133,6 +136,72 @@ class PrivateVitestCheck(unittest.TestCase):
         self.assertIn("delivered", self.action("sync"))
         self.assertEqual(len(self.receiver.receipts), 1)
         self.assertEqual(self.receiver.attempts[0], self.receiver.attempts[1])
+
+    def test_native_result_persists_while_explicit_sync_waits_for_slow_acks(self):
+        self.connect()
+        dbfile = self.app / ".git/tokensand-private-vitest/repository-checks.db"
+        # A temporarily unavailable synthetic credential leaves genuine native results pending.
+        held_key = self.base / "held-key"
+        self.key.rename(held_key)
+        for _ in range(4):
+            self.assertIn("queued (1 passed, 1 failed)", self.cmd("npm", "test", code=1))
+        held_key.rename(self.key)
+        with sqlite3.connect(dbfile) as db:
+            seeds = {row[0] for row in db.execute("SELECT run FROM pending")}
+        self.assertEqual(len(seeds), 4)
+        self.assertFalse(self.receiver.attempts)
+
+        self.receiver.ack_delay = 2.1  # Each ACK is below the HTTP timeout; the full batch holds >5 s.
+        cli = self.app / "node_modules/@tokensand/vitest-checks/cli.mjs"
+        with subprocess.Popen(["node", str(cli), "sync"], cwd=self.app, env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as sender:
+            try:
+                deadline = time.monotonic() + 3
+                while not self.receiver.attempts and sender.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(self.receiver.attempts, "Explicit sync did not reach the collector")
+                (self.app / "orders.mjs").write_text("export const total=()=>4;")
+                output = self.cmd("npm", "test")
+                result = re.search(r"private check ([a-f0-9-]{36}): ([^\n]+) \(2 passed, 0 failed\)", output)
+                self.assertIsNotNone(result, output)
+                run, status = result.groups()
+                with sqlite3.connect(dbfile) as db:
+                    new_row = db.execute("SELECT completed,passed,failed FROM pending WHERE run=?", (run,)).fetchone()
+                self.assertIsNone(sender.poll(), "Native result waited for the entire active network batch")
+                self.assertEqual((status, bool(new_row), run in self.receiver.receipts), ("queued", True, False))
+                self.assertEqual(new_row[1:], (2, 0))
+                drained, _ = sender.communicate(timeout=12)
+                self.assertIn((sender.returncode, drained.strip()), ((0, "delivered"), (1, "queued")))
+            finally:
+                if sender.poll() is None:
+                    # The CLI owns a bridge subprocess; let that finish its bounded HTTP requests.
+                    self.receiver.ack_delay = 0
+                    sender.communicate(timeout=12)
+        self.receiver.ack_delay = 0
+        self.assertIn(self.action("sync").strip(), ("delivered", "nothing pending"))
+        self.assertEqual(self.action("sync").strip(), "nothing pending")
+        self.assertCountEqual([row["runId"] for row in self.receiver.attempts], [*seeds, run])
+        saved = self.receiver.receipts[run]
+        self.assertEqual((saved["completedAtMs"], saved["passed"], saved["failed"]), new_row)
+        with sqlite3.connect(dbfile) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM pending").fetchone()[0], 0)
+
+    def test_full_outbox_keeps_prior_runs_and_explains_missing_result(self):
+        self.connect()
+        self.key.unlink()  # This temp checkout owns a synthetic fixture only.
+        dbfile = self.app / ".git/tokensand-private-vitest/repository-checks.db"
+        now = time.time_ns() // 1_000_000
+        prior = [(str(uuid.uuid4()), now-i, 1, 0) for i in range(256)]
+        with sqlite3.connect(dbfile) as db:
+            db.executemany("INSERT INTO pending VALUES(?,?,?,?)", prior)
+        output = self.cmd("npm", "test", code=1)
+        self.assertIn("queue full (1 passed, 1 failed)", output)
+        self.assertIn("not saved", output.lower())
+        self.assertIn("npx --no-install tokensand-vitest sync", output)
+        self.assertIn("then rerun the complete enrolled file", output)
+        self.assertFalse(self.receiver.attempts)
+        with sqlite3.connect(dbfile) as db:
+            self.assertCountEqual(db.execute("SELECT run,completed,passed,failed FROM pending").fetchall(), prior)
 
     def test_ongoing_run_cannot_reuse_future_consent(self):
         self.connect()

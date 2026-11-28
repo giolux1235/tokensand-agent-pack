@@ -1,6 +1,6 @@
 {
   "name": "@tokensand/vitest-checks",
-  "version": "0.1.0",
+  "version": "0.1.1-dev.1",
   "type": "module",
   "description": "Connect one trusted Vitest workflow file to private Tokens& repository checks.",
   "exports": "./reporter.mjs",

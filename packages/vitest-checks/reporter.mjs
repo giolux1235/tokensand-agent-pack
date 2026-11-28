@@ -81,9 +81,15 @@ export default class PrivateCheckReporter {
       const status = bridge(run.root, "record", {token:run.token, run:run.id, ...counts});
       // The helper's complete vocabulary is public. Never echo arbitrary subprocess output.
       const label = ["delivered", "queued", "disconnected", "check app connection", "queue full",
-        "delivery unavailable", "receipt rejected"].includes(status) ? status : "delivery unavailable";
+        "delivery unavailable", "receipt rejected"].includes(status) ? status :
+        status.startsWith("queue full; ") ? "queue full" : "delivery unavailable";
       process.stderr.write("Tokens& private check " + run.id + ": " + label + " (" + counts.passed +
         " passed, " + counts.failed + " failed).\n");
+      if (label === "queue full") {
+        process.stderr.write("This run’s counts were NOT saved. Reconnect to the network, then from this checkout run:\n" +
+          "  npx --no-install tokensand-vitest sync\n" +
+          "Repeat until it reports 'delivered' or 'nothing pending', then rerun the complete enrolled file.\n");
+      }
     } catch { /* Scoring and exit status stay with Vitest. */ }
   }
 }
