@@ -21,6 +21,16 @@ BEFORE = "export const units = a => a[0];"
 AFTER = "export const units = a => a.reduce((x,y) => x+y, 0);"
 
 
+class ReviewerStartup(unittest.TestCase):
+    def test_isolated_python_loads_bundled_helpers_from_another_checkout(self):
+        with tempfile.TemporaryDirectory() as checkout:
+            (Path(checkout) / "review_pytest.py").write_text("raise RuntimeError('loaded checkout helper')")
+            result = subprocess.run([sys.executable, "-I", "-B", str(CLI), "--help"], cwd=checkout,
+                                    capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--replay-original-tests", result.stdout)
+
+
 @unittest.skipUnless((MODULES / "vitest/vitest.mjs").is_file(), "install local Vitest 4 or set VITEST_TEST_MODULES")
 class NativeReview(unittest.TestCase):
     def setUp(self):

@@ -18,9 +18,14 @@ import sys
 import tempfile
 from xml.etree.ElementTree import ParseError
 
+# Isolated Python omits the script directory. Resolve helpers beside this installed reviewer.
+SCRIPTS = Path(__file__).resolve().parent
+if __name__ == "__main__" and sys.path[:1] != [str(SCRIPTS)]:
+    sys.path.insert(0, str(SCRIPTS))
+
 from review_pytest import Arguments, Invalid, execute, read_report, review_status, source_sha
 
-REPORTER = Path(__file__).resolve().with_name("review_vitest_reporter.mjs")
+REPORTER = SCRIPTS / "review_vitest_reporter.mjs"
 LOCKS = ("package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
 
 
@@ -402,8 +407,7 @@ def markdown(args):
             if row.original != "Unavailable":
                 row.action = "Rerun on clean, fixed revisions to verify this proposal."
         print(f"| {index} | {revision} | {row.submitted} | {row.original} | {verdict} | {row.action} |")
-    here = Path(__file__).resolve().parent
-    reviewer = [hashlib.sha256((here / name).read_bytes()).hexdigest() for name in
+    reviewer = [hashlib.sha256((SCRIPTS / name).read_bytes()).hexdigest() for name in
                 ("review_vitest.py", "review_vitest_replay.py", "review_vitest_reporter.mjs", "review_pytest.py")]
     fingerprint = digest(["vitest-review-note/1", reviewer, sorted(p.as_posix() for p in args.files),
                           sorted(p.as_posix() for p in args.implementation), sorted(p.as_posix() for p in args.test_source),
