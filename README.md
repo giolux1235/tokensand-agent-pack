@@ -16,7 +16,7 @@ In a new agent session, open the repository and ask for a check.
 
 The agent runs your existing offline workflow tests and names the failing cases. Local checks need no Tokens& account or provider key. If your project has no covering test yet, start with [a local example](https://tokensand.com/agents/install#first-local-check).
 
-For a single repository, run the same command there without `--global`. To update an existing project copy, run `npx --yes skills@1.9.0 update tokensand-agent-pack --project --yes` from that repository. For a global copy, rerun the global install command. Choose one host with `--agent codex` or `--agent claude-code`.
+To install or update in a single repository, run the same `add` command there without `--global`. To update a global copy, rerun the global command. Choose one host with `--agent codex` or `--agent claude-code`. If Codex also has a marketplace copy, select `$tokensand-agent-pack` in a new session to use the repository skill.
 
 ## Install automatic workflow checks
 
@@ -148,7 +148,9 @@ python3 "$HOME/.agents/skills/tokensand-agent-pack/scripts/review_pytest.py" --r
 
 Choose a trusted offline test file or a pytest node ID. Each checkout uses its own `.venv` when present, otherwise the Python running the reviewer. For another environment, pass its interpreter path with `--before-python` or `--after-python`. For a project-local skill, use `.agents/skills` or `.claude/skills` in the script path.
 
-The reviewer runs pytest once per checkout. It holds unexpected passes, skipped cases, incomplete runs and changed tests for review. An unexpected pass means the assertion passed while its expected-failure marker was active. A clean repair under the same controls exits 0, a held decision exits 100, and a setup error exits 1. Tests and plugins keep their own network and tracing settings.
+To review competing repairs, add `--after-root ../proposal-a --after-root ../proposal-b` to the same command. Each proposal gets its own verdict in the order supplied. Pytest reruns the baseline for each pair to verify imports against the correct checkout. If you request private reports, supply one distinct `--failure-report` path per proposal in the same order.
+
+The reviewer holds unexpected passes, skipped cases, incomplete runs and changed tests for review. An unexpected pass means the assertion passed while its expected-failure marker was active. The command exits 0 when every proposal passes, 100 when any proposal is held, and 1 when any decision lacks usable evidence. Tests and plugins keep their own network and tracing settings.
 
 To see why a case failed on that run, save its original pytest message. The report includes full case IDs and may contain private assertion values. Keep it outside the repository. If your CI already saved JUnit XML, read the failed case there directly.
 
