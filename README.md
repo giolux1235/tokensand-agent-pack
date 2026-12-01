@@ -80,10 +80,10 @@ To find which cases changed without knowing a tool name, replace `--case CASE_ID
 
 Did one tool slow down repeatedly? Replace `--trial 1` with `--tool TOOL_NAME`. The command reads `plan.json` and `result.json`, compares each repetition, and lists the trials where that tool was slower or faster by more than 5 ms. Timed calls that returned an error count toward active time and are identified in `failedCalls`. Overlapping calls count once. Set your own tolerance with `--min-delta-ms N`. If the tool was renamed or a trial has incomplete timing, the command reports why and exits 2.
 
-Use the same pinned private Node SDK for both runs. The reviewer recognizes 0.7.7 and 0.7.8. From a clean candidate checkout, choose the earlier release tag and its saved run. Declare the app code in `sourceFiles`. If the scorer changed, the reviewer flags the saved result for review.
+Use the same pinned private Node SDK for both runs. The reviewer recognizes 0.7.7, 0.7.8 and 0.7.9. From a clean candidate checkout, choose the earlier release tag and its saved run. Declare the app code in `sourceFiles`. If the scorer changed, the reviewer flags the saved result for review.
 
 ```sh
-npx --yes https://github.com/giolux1235/tokensand-agent-pack/releases/download/workflow-check-0.1.31/tokensand-workflow-check-0.1.31.tgz --review-release REFERENCE_RUN CANDIDATE_RUN --reference RELEASE_TAG --all-cases --note review.html
+npx --yes https://github.com/giolux1235/tokensand-agent-pack/releases/download/workflow-check-0.1.32/tokensand-workflow-check-0.1.32.tgz --review-release REFERENCE_RUN CANDIDATE_RUN --reference RELEASE_TAG --all-cases --note review.html
 ```
 
 If the selected case already failed in the earlier release, use the earlier checkout to score the saved outputs with its original checks. Run the same checker with `--review-repair REFERENCE_RUN CANDIDATE_RUN --case CASE_ID --original-checkout EARLIER_SERVICE`. If you only have the saved runs, omit `--original-checkout EARLIER_SERVICE` to compare the recorded scores.
@@ -93,7 +93,7 @@ Open `review.html` to see the blocking cases, their scores and both Git revision
 Save `review.html` in the trusted candidate checkout. For a release decision, take the accepted Git tag and required case IDs from your team's release checklist. Replace the placeholders below and repeat `--case` for every required ID.
 
 ```sh
-npx --yes https://github.com/giolux1235/tokensand-agent-pack/releases/download/workflow-check-0.1.31/tokensand-workflow-check-0.1.31.tgz --recheck-release ./review.html --reference RELEASE_TAG --case=REQUIRED_CASE_1 --case=REQUIRED_CASE_2 --run
+npx --yes https://github.com/giolux1235/tokensand-agent-pack/releases/download/workflow-check-0.1.32/tokensand-workflow-check-0.1.32.tgz --recheck-release ./review.html --reference RELEASE_TAG --case=REQUIRED_CASE_1 --case=REQUIRED_CASE_2 --run
 ```
 
 A missing required case exits `2`. Request a new note covering that case. A verified regression exits `100`. Exit `0` confirms the cases you named passed the earlier scorer.
