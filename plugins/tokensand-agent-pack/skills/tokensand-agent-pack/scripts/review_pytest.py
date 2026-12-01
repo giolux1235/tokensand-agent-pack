@@ -228,8 +228,8 @@ def verdict(before, after, sources, *, pytest_exits=None, issues=(), defining_so
     return 0 if eligible else 100
 
 
-def checkout_roots(args):
-    roots = [path.resolve(strict=True) for path in (args.before_root, args.after_root)]
+def checkout_roots(before, after):
+    roots = [path.resolve(strict=True) for path in (before, after)]
     if not all(root.is_dir() for root in roots):
         raise Invalid("checkout roots must be directories")
     return roots
@@ -237,7 +237,7 @@ def checkout_roots(args):
 
 def read_review(args):
     before, after = read_report(args.before), read_report(args.after)
-    return verdict(before, after, test_sources(checkout_roots(args), args.test_source))
+    return verdict(before, after, test_sources(checkout_roots(args.before_root, args.after_root), args.test_source))
 
 
 def native_interpreter(root, override):
@@ -435,11 +435,8 @@ def write_failure_report(path, reports):
             raise Invalid("Choose a new private failure report path. The selected path already exists.") from exc
 
 
-def run_review(args):
-    roots = checkout_roots(args)
-    report_path = args.failure_report
-    if report_path and (os.path.lexists(report_path) or not report_path.parent.is_dir()):
-        raise Invalid("Choose a new private failure report path in an existing directory.")
+def run_review(args, after_root, report_path):
+    roots = checkout_roots(args.before_root, after_root)
     if roots[0] == roots[1]:
         raise Invalid("Choose separate earlier and later checkouts.")
     files = []
@@ -494,18 +491,37 @@ def run_review(args):
                    defining_sources=other_definitions, fixture_sources=first_fixture_files | last_fixture_files)
 
 
+def run_proposals(args):
+    proposals = args.after_root or [Path.cwd()]
+    reports = args.failure_report
+    if reports and (len(reports) != len(proposals) or len({p.resolve() for p in reports}) != len(proposals)):
+        raise Invalid("Choose one distinct private failure report path for each proposal, in proposal order.")
+    if any(os.path.lexists(path) or not path.parent.is_dir() for path in reports):
+        raise Invalid("Choose a new private failure report path in an existing directory.")
+    results = []
+    for index, root in enumerate(proposals):
+        if len(proposals) > 1:
+            print(f"Proposal {index + 1} of {len(proposals)}", flush=True)
+        # Import-origin checks depend on the paired checkout. Keep each pair independent.
+        results.append(execute(run_review, args, root, reports[index] if reports else None))
+    if 1 in results:
+        return 1
+    return 100 if 100 in results else 0
+
+
 def main():
     if sys.argv[1:2] == ["--run"]:
         parser = Arguments(description="Run the same existing pytest cases in two trusted checkouts.")
         parser.add_argument("--before-root", required=True, type=Path)
-        parser.add_argument("--after-root", default=Path.cwd(), type=Path)
+        parser.add_argument("--after-root", action="append", type=Path,
+                            help="candidate checkout (default: current directory); repeat for competing proposals")
         parser.add_argument("--before-python", metavar="INTERPRETER", help="absolute path or path relative to the earlier checkout")
         parser.add_argument("--after-python", metavar="INTERPRETER", help="absolute path or path relative to the later checkout")
         parser.add_argument("--test-source", action="append", type=Path, default=[], metavar="RELATIVE_PATH")
-        parser.add_argument("--failure-report", type=Path, metavar="NEW_FILE",
-                            help="save original pytest failure messages and case IDs locally; can contain private test data")
+        parser.add_argument("--failure-report", action="append", default=[], type=Path, metavar="NEW_FILE",
+                            help="save private failure messages and case IDs; one new file per proposal, in order")
         parser.add_argument("targets", nargs="+", metavar="FILE[::NODE]")
-        return execute(run_review, parser.parse_args(sys.argv[2:]))
+        return execute(run_proposals, parser.parse_args(sys.argv[2:]))
     parser = Arguments(description=__doc__, epilog="Use --run --help to review native pytest outcomes from two trusted checkouts.")
     parser.add_argument("before", type=Path, metavar="BEFORE_XML")
     parser.add_argument("after", type=Path, metavar="AFTER_XML")
@@ -515,9 +531,9 @@ def main():
     return execute(read_review, parser.parse_args())
 
 
-def execute(action, args):
+def execute(action, *args):
     try:
-        return action(args)
+        return action(*args)
     except Invalid as exc:
         print("INVALID: " + str(exc), file=sys.stderr)
     except (OSError, ET.ParseError, RuntimeError, LookupError, ValueError):

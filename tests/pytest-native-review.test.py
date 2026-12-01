@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -123,6 +124,37 @@ class NativeReview(unittest.TestCase):
         self.assertIn("hold", result)
         self.assertIn("xpassed", result)
         self.assertNotIn("(recovered)", result)
+
+    def test_each_proposal_gets_a_decision_in_either_order(self):
+        partial = self.root / "partial"
+        shutil.copytree(self.before, partial)
+        for roots, outcomes in [((partial, self.after), ("hold", "pass")),
+                                ((self.after, partial), ("pass", "hold")),
+                                ((partial, self.before), ("hold", "invalid:")),
+                                ((self.before, self.after), ("invalid:", "pass"))]:
+            with self.subTest(roots=roots):
+                result = self.review(1 if "invalid:" in outcomes else 100,
+                                     "--after-root", roots[0], "--after-root", roots[1], TARGET)
+                self.assertIn("proposal 1 of 2", result)
+                self.assertIn("proposal 2 of 2", result)
+                for outcome in outcomes:
+                    self.assertIn(outcome, result)
+                if "invalid:" not in outcomes:
+                    for index, outcome in enumerate(outcomes, 1):
+                        self.assertIn(f"proposal {index} of 2\n{outcome} — native pytest review", result)
+
+    def test_each_proposal_can_have_its_own_private_report(self):
+        other = self.root / "second_repair"
+        shutil.copytree(self.after, other)
+        roots = ("--after-root", self.after, "--after-root", other)
+        first, second = self.root / "one.json", self.root / "two.json"
+        for paths in [(first,), (first, first)]:
+            flags = [value for path in paths for value in ("--failure-report", str(path))]
+            self.assertIn("one distinct", self.review(1, *roots, *flags, TARGET))
+            self.assertFalse(first.exists())
+        self.review(0, *roots, "--failure-report", first, "--failure-report", second, TARGET)
+        for report in (first, second):
+            self.assertEqual(json.loads(report.read_text())["after"]["failures"], [])
 
     def test_same_parametrized_assertion_recovers_without_exposing_input(self):
         result = self.review(0, "--before-python", sys.executable, "--after-python", sys.executable,
